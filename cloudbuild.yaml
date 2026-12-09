@@ -7,14 +7,14 @@ steps:
     args:
       - 'build'
       - '-t'
-      - 'gcr.io/$PROJECT_ID/brokerops-ai:$COMMIT_SHA'
+      - 'us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/brokerops-ai:$COMMIT_SHA'
       - '.'
 
-  # Push to Container Registry
+  # Push to Artifact Registry
   - name: 'gcr.io/cloud-builders/docker'
     args:
       - 'push'
-      - 'gcr.io/$PROJECT_ID/brokerops-ai:$COMMIT_SHA'
+      - 'us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/brokerops-ai:$COMMIT_SHA'
 
   # Deploy to Cloud Run
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
@@ -23,14 +23,13 @@ steps:
       - 'run'
       - 'deploy'
       - 'brokerops-ai'
-      - '--image=gcr.io/$PROJECT_ID/brokerops-ai:$COMMIT_SHA'
+      - '--image=us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/brokerops-ai:$COMMIT_SHA'
       - '--region=us-central1'
       - '--platform=managed'
       - '--no-allow-unauthenticated'
       - '--memory=512Mi'
       - '--timeout=300'
-      - '--set-env-vars=GCP_PROJECT_ID=$PROJECT_ID'
-      - '--service-account=brokerops-sa@$PROJECT_ID.iam.gserviceaccount.com'
+      - '--update-env-vars=GCP_PROJECT_ID=$PROJECT_ID'
 
 images:
-  - 'gcr.io/$PROJECT_ID/brokerops-ai:$COMMIT_SHA'
+  - 'us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/brokerops-ai:$COMMIT_SHA'

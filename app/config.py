@@ -35,6 +35,15 @@ class Settings(BaseSettings):
     # ── CarrierOK API ────────────────────────────────────────────
     CARRIEROK_API_BASE_URL: str = "https://api.carrierok.com/v1"
 
+    # ── FMCSA Census API ──────────────────────────────────────────
+    FMCSA_API_KEY: str = ""
+    FMCSA_API_BASE_URL: str = "https://mobile.fmcsa.dot.gov/qc/services"
+    DEBOER_MC_NUMBER: str = ""
+
+    # ── Carrier_Master / Rate_Quotes sheet ranges ─────────────────
+    CARRIER_MASTER_RANGE: str = "Carrier_Master!A:AH"
+    RATE_QUOTES_RANGE: str = "Rate_Quotes!A:O"
+
     # ── Gmail ────────────────────────────────────────────────────
     BROKER_EMAIL: str = ""                # the Gmail address used for ops
     GMAIL_USER_ID: str = "me"

@@ -208,6 +208,8 @@ def send_email(
     body_text: str,
     body_html: Optional[str] = None,
     thread_id: Optional[str] = None,
+    in_reply_to: Optional[str] = None,
+    references: Optional[str] = None,
     attachments: Optional[list[dict]] = None,
 ) -> dict:
     """Send an email (plain + optional HTML). Returns sent message metadata."""
@@ -231,6 +233,10 @@ def send_email(
     msg["to"] = to
     msg["from"] = settings.BROKER_EMAIL
     msg["subject"] = subject
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+    if references:
+        msg["References"] = references
 
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
     body: dict[str, Any] = {"raw": raw}
@@ -242,8 +248,14 @@ def send_email(
     return sent
 
 
-def reply_to_thread(thread_id: str, to: str, subject: str, body_text: str) -> dict:
+def reply_to_thread(thread_id: str, to: str, subject: str, body_text: str,
+                    message_id: Optional[str] = None) -> dict:
     """Send a reply within an existing thread."""
     if not subject.lower().startswith("re:"):
         subject = f"Re: {subject}"
-    return send_email(to=to, subject=subject, body_text=body_text, thread_id=thread_id)
+    return send_email(
+        to=to, subject=subject, body_text=body_text,
+        thread_id=thread_id,
+        in_reply_to=message_id,
+        references=message_id,
+    )

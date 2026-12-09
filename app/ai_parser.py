@@ -429,7 +429,6 @@ def check_completeness(fields: dict[str, Any]) -> dict[str, list[str]]:
 def build_missing_fields_reply(
     missing_required: list[str],
     missing_preferred: list[str],
-    load_id: str,
 ) -> str:
     """Build an auto-reply in Sasha's voice – brief, direct, friendly."""
 
@@ -450,39 +449,31 @@ def build_missing_fields_reply(
         "Delivery_Date": "delivery date",
     }
 
-    lines = [f"Hey! Sasha here from deBoer Freight. Got your load ({load_id}) in the system.\n"]
+    lines = ["Got your request — just need a few details to get started. Could you send over the following?\n"]
 
-    if missing_required:
-        lines.append("Need a few things before I can get trucks rolling:\n")
-        for f in missing_required:
-            lines.append(f"  • {friendly.get(f, f)}")
-        lines.append("")
+    for f in missing_required:
+        lines.append(f"  • {friendly.get(f, f)}")
 
     if missing_preferred:
+        lines.append("")
         lines.append("Also helpful if you have it:\n")
         for f in missing_preferred:
             lines.append(f"  • {friendly.get(f, f)}")
-        lines.append("")
 
+    lines.append("")
     lines.append("Just reply here with the details and I'll get this moving.\n")
-    lines.append("– Sasha, Sales Associate @ deBoer Freight")
+    lines.append("Sasha Dorsey\nSales Associate\ndeBoer Freight")
 
     return "\n".join(lines)
 
 
 def build_verification_reply(
-    load_id: str,
     verification_reasons: list[str],
     equipment_rec: str,
 ) -> str:
     """Build a Sasha-voice reply requesting packing slip / verification."""
 
-    lines = [f"Hey! Sasha here from deBoer Freight – your load ({load_id}) is in the system.\n"]
-
-    lines.append(
-        "I want to make sure we get the right trailer on this so there are no surprises. "
-        "Could you send over a packing slip or BOL so I can verify the specs?\n"
-    )
+    lines = ["Got your shipment details. To make sure we line up the right trailer, could you send over a packing slip?\n"]
 
     if verification_reasons:
         lines.append("Here's what I'm double-checking:\n")
@@ -496,12 +487,12 @@ def build_verification_reply(
     )
 
     lines.append("Just reply here with the docs/details and I'll lock in the best option.\n")
-    lines.append("– Sasha, Sales Associate @ deBoer Freight")
+    lines.append("Sasha Dorsey\nSales Associate\ndeBoer Freight")
 
     return "\n".join(lines)
 
 
-def build_confirmation_reply(load_id: str, fields: dict) -> str:
+def build_confirmation_reply(fields: dict) -> str:
     """Build a Sasha-voice confirmation when load is fully ingested."""
 
     origin = f"{fields.get('Origin_City', '?')}, {fields.get('Origin_State', '?')}"
@@ -511,12 +502,23 @@ def build_confirmation_reply(load_id: str, fields: dict) -> str:
     commodity = fields.get("Commodity", "freight")
 
     lines = [
-        f"Hey! Sasha here from deBoer Freight – got your load ({load_id}) locked in.\n",
+        "Thank you for the information.\n",
         f"Quick summary:",
         f"  {commodity} • {origin} → {dest}",
         f"  Pickup: {pickup} • Trailer: {equip}\n",
-        "I'm sourcing carriers now. I'll reach out if anything comes up.\n",
-        "– Sasha, Sales Associate @ deBoer Freight",
+        "I'll check with my drivers and get you a price shortly.\n",
+        "Sasha Dorsey\nSales Associate\ndeBoer Freight",
+    ]
+
+    return "\n".join(lines)
+
+
+def build_missing_attachment_reply() -> str:
+    """Build a reply when the email references an attachment but none was found."""
+
+    lines = [
+        "Looks like the attachment may not have come through — mind re-sending it?\n",
+        "Sasha Dorsey\nSales Associate\ndeBoer Freight",
     ]
 
     return "\n".join(lines)

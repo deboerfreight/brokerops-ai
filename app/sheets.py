@@ -243,6 +243,271 @@ def is_carrier_dispatch_eligible(carrier: dict[str, str]) -> bool:
     )
 
 
+# ── Phase 2: Carrier_Master (outreach-oriented) ────────────────────────────
+
+CARRIER_MASTER_V2_COLUMNS = [
+    "MC_Number", "DOT_Number", "Legal_Name", "DBA",
+    "Contact_Name", "Contact_Email", "Contact_Phone",
+    "City", "State", "Zip",
+    "Authority_Status", "Authority_Date", "Authority_Age_Months",
+    "Insurance_Liability", "Insurance_Cargo", "Insurance_Verified",
+    "Safety_Rating", "Vehicle_OOS_Rate", "Driver_OOS_Rate",
+    "Power_Units", "Driver_Count", "Equipment_Types", "Specialties", "Lanes_Served",
+    "Broker_Friendly", "COI_On_File", "Carrier_Score",
+    "Last_Contacted", "Outreach_Status", "Outreach_Sequence_Step",
+    "Rate_Competitiveness", "Notes", "Created_Date", "Last_Updated",
+]
+
+_CM_TAB = "Carrier_Master"
+_CM_RANGE = f"{_CM_TAB}!A:AH"
+
+
+def _cm_sheet_id() -> str:
+    return get_settings().CARRIER_MASTER_SHEET_ID
+
+
+def insert_carrier_v2(fields: dict[str, Any]) -> None:
+    """Append a new carrier row to the Carrier_Master (Phase 2) tab."""
+    today = date.today().isoformat()
+    fields.setdefault("Created_Date", today)
+    fields.setdefault("Last_Updated", today)
+    fields.setdefault("Outreach_Status", "NEW")
+    fields.setdefault("Outreach_Sequence_Step", "0")
+    row = [str(fields.get(c, "")) for c in CARRIER_MASTER_V2_COLUMNS]
+    append_row(_cm_sheet_id(), _CM_RANGE, row)
+    logger.info("Inserted carrier %s into Carrier_Master", fields.get("MC_Number") or fields.get("DOT_Number"))
+
+
+def update_carrier_v2(mc_number: str, updates: dict[str, Any]) -> None:
+    """Update fields for an existing carrier in Carrier_Master (Phase 2) tab."""
+    updates["Last_Updated"] = date.today().isoformat()
+    for field, value in updates.items():
+        _update_row_field(
+            _cm_sheet_id(), _CM_TAB, CARRIER_MASTER_V2_COLUMNS,
+            "MC_Number", mc_number, field, str(value),
+        )
+
+
+def get_carrier_v2(mc_number: str) -> Optional[dict[str, str]]:
+    """Fetch a carrier from the Carrier_Master (Phase 2) tab by MC number."""
+    rows = read_range(_cm_sheet_id(), _CM_RANGE)
+    if not rows:
+        return None
+    headers = rows[0]
+    for row in rows[1:]:
+        padded = row + [""] * (len(headers) - len(row))
+        if padded[0] == mc_number:  # MC_Number is column A
+            return dict(zip(headers, padded))
+    return None
+
+
+def get_carrier_v2_by_dot(dot_number: str) -> Optional[dict[str, str]]:
+    """Fetch a carrier from the Carrier_Master (Phase 2) tab by DOT number."""
+    rows = read_range(_cm_sheet_id(), _CM_RANGE)
+    if not rows:
+        return None
+    headers = rows[0]
+    dot_idx = headers.index("DOT_Number") if "DOT_Number" in headers else 1
+    for row in rows[1:]:
+        padded = row + [""] * (len(headers) - len(row))
+        if padded[dot_idx] == dot_number:
+            return dict(zip(headers, padded))
+    return None
+
+
+def get_all_carriers_v2() -> list[dict[str, str]]:
+    """Read all carriers from Carrier_Master (Phase 2) tab."""
+    rows = read_range(_cm_sheet_id(), _CM_RANGE)
+    if not rows:
+        return []
+    headers = rows[0]
+    return [
+        dict(zip(headers, r + [""] * (len(headers) - len(r))))
+        for r in rows[1:]
+        if any(cell.strip() for cell in r)  # skip blank rows
+    ]
+
+
+def search_carriers_in_sheet(
+    state: str | None = None,
+    equipment_type: str | None = None,
+    min_score: int | None = None,
+    outreach_status: str | None = None,
+) -> list[dict[str, str]]:
+    """Query Carrier_Master (Phase 2) tab with optional filters."""
+    all_carriers = get_all_carriers_v2()
+    results = []
+    for c in all_carriers:
+        if state and c.get("State", "").upper() != state.upper():
+            continue
+        if equipment_type and equipment_type.upper() not in c.get("Equipment_Types", "").upper():
+            continue
+        if min_score is not None:
+            try:
+                if int(c.get("Carrier_Score", "0") or "0") < min_score:
+                    continue
+            except ValueError:
+                continue
+        if outreach_status and c.get("Outreach_Status", "") != outreach_status:
+            continue
+        results.append(c)
+    return results
+
+
+def get_carriers_for_outreach() -> dict[str, list[dict[str, str]]]:
+    """
+    Get carriers grouped by their outreach stage, ready for next action.
+
+    Returns dict with keys:
+        "new"        — Outreach_Status=NEW, need Email 1
+        "follow_up_1" — CONTACTED and Last_Contacted >= 3 days ago
+        "follow_up_2" — FOLLOW_UP_1 and Last_Contacted >= 4 days ago
+        "mark_unresponsive" — FOLLOW_UP_2 and Last_Contacted >= 7 days ago
+    """
+    from datetime import datetime, timedelta
+    all_carriers = get_all_carriers_v2()
+    today = datetime.utcnow()
+
+    result: dict[str, list[dict[str, str]]] = {
+        "new": [],
+        "follow_up_1": [],
+        "follow_up_2": [],
+        "mark_unresponsive": [],
+    }
+
+    for c in all_carriers:
+        status = c.get("Outreach_Status", "")
+        last_contacted = c.get("Last_Contacted", "")
+
+        if status == "NEW":
+            result["new"].append(c)
+            continue
+
+        if not last_contacted:
+            continue
+
+        try:
+            contacted_dt = datetime.fromisoformat(last_contacted)
+        except ValueError:
+            continue
+
+        days_since = (today - contacted_dt).days
+
+        if status == "CONTACTED" and days_since >= 3:
+            result["follow_up_1"].append(c)
+        elif status == "FOLLOW_UP_1" and days_since >= 4:
+            result["follow_up_2"].append(c)
+        elif status == "FOLLOW_UP_2" and days_since >= 7:
+            result["mark_unresponsive"].append(c)
+
+    logger.info(
+        "Outreach queue: %d new, %d follow_up_1, %d follow_up_2, %d mark_unresponsive",
+        len(result["new"]), len(result["follow_up_1"]),
+        len(result["follow_up_2"]), len(result["mark_unresponsive"]),
+    )
+    return result
+
+
+def ensure_carrier_master_tab() -> None:
+    """Create the Carrier_Master tab with headers if it doesn't exist."""
+    sid = _cm_sheet_id()
+    try:
+        _svc().batchUpdate(spreadsheetId=sid, body={
+            "requests": [{
+                "addSheet": {"properties": {"title": _CM_TAB}}
+            }]
+        }).execute()
+        logger.info("Created Carrier_Master tab")
+    except Exception:
+        pass  # tab already exists
+
+    # Write header row
+    try:
+        existing = read_range(sid, f"{_CM_TAB}!A1:A1")
+        if not existing:
+            write_range(sid, f"{_CM_TAB}!A1", [CARRIER_MASTER_V2_COLUMNS])
+            logger.info("Wrote Carrier_Master header row")
+    except Exception as e:
+        logger.warning("Could not verify/write Carrier_Master headers: %s", e)
+
+
+# ── Rate_Quotes ─────────────────────────────────────────────────────────────
+
+RATE_QUOTES_COLUMNS = [
+    "Quote_ID", "MC_Number", "Carrier_Name",
+    "Lane_Origin_City", "Lane_Origin_State",
+    "Lane_Dest_City", "Lane_Dest_State",
+    "Equipment_Type", "Rate_Per_Mile", "Flat_Rate",
+    "Date_Quoted", "Valid_Until", "Source", "Notes", "Created_Date",
+]
+
+_RQ_TAB = "Rate_Quotes"
+_RQ_RANGE = f"{_RQ_TAB}!A:O"
+
+_quote_counter = 0
+
+
+def insert_rate_quote(fields: dict[str, Any]) -> None:
+    """Append a rate quote row to the Rate_Quotes tab."""
+    global _quote_counter
+    today = date.today().isoformat()
+    if not fields.get("Quote_ID"):
+        _quote_counter += 1
+        fields["Quote_ID"] = f"RQ-{today}-{_quote_counter:04d}"
+    fields.setdefault("Created_Date", today)
+    fields.setdefault("Date_Quoted", today)
+    row = [str(fields.get(c, "")) for c in RATE_QUOTES_COLUMNS]
+    sid = get_settings().CARRIER_MASTER_SHEET_ID
+    append_row(sid, _RQ_RANGE, row)
+    logger.info("Inserted rate quote %s for MC %s", fields.get("Quote_ID"), fields.get("MC_Number"))
+
+
+def get_rates_for_lane(
+    origin_state: str,
+    dest_state: str,
+    equipment_type: str | None = None,
+) -> list[dict[str, str]]:
+    """Fetch rate quotes matching a lane (by state pair) and optional equipment type."""
+    sid = get_settings().CARRIER_MASTER_SHEET_ID
+    rows = read_range(sid, _RQ_RANGE)
+    if not rows:
+        return []
+    headers = rows[0]
+    results = []
+    for row in rows[1:]:
+        padded = row + [""] * (len(headers) - len(row))
+        rec = dict(zip(headers, padded))
+        if rec.get("Lane_Origin_State", "").upper() != origin_state.upper():
+            continue
+        if rec.get("Lane_Dest_State", "").upper() != dest_state.upper():
+            continue
+        if equipment_type and rec.get("Equipment_Type", "").upper() != equipment_type.upper():
+            continue
+        results.append(rec)
+    return results
+
+
+def ensure_rate_quotes_tab() -> None:
+    """Create the Rate_Quotes tab with headers if it doesn't exist."""
+    sid = get_settings().CARRIER_MASTER_SHEET_ID
+    try:
+        _svc().batchUpdate(spreadsheetId=sid, body={
+            "requests": [{
+                "addSheet": {"properties": {"title": _RQ_TAB}}
+            }]
+        }).execute()
+        logger.info("Created Rate_Quotes tab")
+    except Exception:
+        pass
+    try:
+        existing = read_range(sid, f"{_RQ_TAB}!A1:A1")
+        if not existing:
+            write_range(sid, f"{_RQ_TAB}!A1", [RATE_QUOTES_COLUMNS])
+            logger.info("Wrote Rate_Quotes header row")
+    except Exception as e:
+        logger.warning("Could not verify/write Rate_Quotes headers: %s", e)
+
+
 # ── Processed-message idempotency store ──────────────────────────────────────
 
 def is_message_processed(message_id: str) -> bool:
@@ -303,7 +568,7 @@ def _update_row_field(
     key_col: str, key_val: str, field: str, value: Any,
 ) -> None:
     """Find a row by key column value and update a specific field."""
-    rows = read_range(sheet_id, f"{tab}!A:Z")
+    rows = read_range(sheet_id, f"{tab}!A:AZ")
     if not rows:
         return
     headers = rows[0]

@@ -7,6 +7,9 @@ Endpoints:
   GET  /oauth2callback      – OAuth2 callback
   POST /jobs/poll           – Main polling job (called by Cloud Scheduler)
   POST /jobs/compliance     – Run compliance sync for active-load carriers
+  POST /carriers/search     – Search & score carriers by location
+  GET  /carriers/{mc}       – Get single carrier profile
+  POST /carriers/search-lane – Search carriers for a specific lane
 """
 from __future__ import annotations
 
@@ -194,6 +197,43 @@ def poll_job():
         logger.exception("Compliance sync failed")
         report["compliance_sync_error"] = True
 
+    try:
+        # 11. Carrier outreach sequence
+        from app.workflows.carrier_outreach import run_outreach_cycle
+        outreach = run_outreach_cycle()
+        report["carrier_outreach"] = outreach
+    except Exception:
+        logger.exception("Carrier outreach failed")
+        report["carrier_outreach_error"] = True
+
+    try:
+        # 12. Process carrier replies
+        from app.workflows.carrier_outreach import process_carrier_response
+        from app.gmail import search_messages, get_message, get_body_text, get_header
+        from app.sheets import is_message_processed, mark_message_processed
+
+        carrier_replies = search_messages("OPS/CARRIER_REPLY")
+        processed_replies = 0
+        for stub in carrier_replies:
+            mid = stub["id"]
+            if is_message_processed(mid):
+                continue
+            try:
+                msg = get_message(mid)
+                body = get_body_text(msg)
+                from_addr = get_header(msg, "From")
+                subj = get_header(msg, "Subject")
+                result = process_carrier_response(mid, body, from_addr, subj)
+                mark_message_processed(mid, "carrier_response")
+                if result:
+                    processed_replies += 1
+            except Exception:
+                logger.exception("Failed to process carrier reply %s", mid)
+        report["carrier_replies_processed"] = processed_replies
+    except Exception:
+        logger.exception("Carrier reply processing failed")
+        report["carrier_reply_error"] = True
+
     elapsed = time.time() - start
     report["elapsed_seconds"] = round(elapsed, 2)
     logger.info("Poll job completed in %.2fs. Report: %s", elapsed, report)
@@ -209,6 +249,60 @@ def compliance_job():
     from app.workflows.compliance_sync import run_for_active_loads
     synced = run_for_active_loads()
     return {"synced_carriers": synced}
+
+
+# ── Carrier search endpoints ────────────────────────────────────────────────
+
+@app.post("/carriers/search")
+def carrier_search(request_body: dict):
+    """Search & score carriers near a city/state."""
+    from app.workflows.carrier_search import search_and_score
+
+    city = request_body.get("city", "")
+    state = request_body.get("state", "")
+    if not city or not state:
+        raise HTTPException(status_code=400, detail="city and state are required")
+
+    radius = request_body.get("radius", 50)
+    equipment_type = request_body.get("equipment_type")
+    limit = request_body.get("limit", 10)
+
+    results = search_and_score(city, state, radius, equipment_type, limit)
+    return {"carriers": results, "count": len(results)}
+
+
+@app.get("/carriers/{mc_number}")
+def carrier_profile(mc_number: str):
+    """Get a single carrier profile by MC number."""
+    from app.workflows.carrier_search import get_carrier_profile
+
+    carrier = get_carrier_profile(mc_number)
+    if not carrier:
+        raise HTTPException(status_code=404, detail=f"Carrier {mc_number} not found")
+    return carrier
+
+
+@app.post("/carriers/search-lane")
+def carrier_search_lane(request_body: dict):
+    """Search carriers for a specific origin->destination lane."""
+    from app.workflows.carrier_search import search_by_lane
+
+    origin_city = request_body.get("origin_city", "")
+    origin_state = request_body.get("origin_state", "")
+    dest_city = request_body.get("dest_city", "")
+    dest_state = request_body.get("dest_state", "")
+
+    if not all([origin_city, origin_state, dest_city, dest_state]):
+        raise HTTPException(
+            status_code=400,
+            detail="origin_city, origin_state, dest_city, dest_state are all required",
+        )
+
+    equipment_type = request_body.get("equipment_type")
+    limit = request_body.get("limit", 10)
+
+    results = search_by_lane(origin_city, origin_state, dest_city, dest_state, equipment_type, limit)
+    return {"carriers": results, "count": len(results)}
 
 
 @app.post("/debug/parse-test")

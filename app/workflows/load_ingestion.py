@@ -13,6 +13,7 @@ Steps:
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date
 
 from app.config import get_settings
@@ -31,6 +32,7 @@ from app.ai_parser import (
     classify_email, parse_with_gemini,
     check_completeness, build_missing_fields_reply,
     build_verification_reply, build_confirmation_reply,
+    build_missing_attachment_reply,
 )
 from app.equipment import recommend_equipment
 
@@ -62,6 +64,7 @@ def run() -> list[str]:
             subject = get_header(msg, "Subject")
             body = get_body_text(msg)
             from_addr = get_header(msg, "From")
+            original_message_id = get_header(msg, "Message-ID") or get_header(msg, "Message-Id")
 
             logger.info("[%s] Processing new load email from %s: '%s' (body: %d chars)",
                         msg_id, from_addr, subject, len(body))
@@ -218,17 +221,38 @@ def run() -> list[str]:
             for att in attachments:
                 upload_file(att["filename"], att["data"], att["mime_type"], load_folder_id)
 
+            # ── Attachment reference detection ──
+            _attachment_phrases = re.compile(
+                r"\b(see\s+(?:the\s+)?attached|per\s+the\s+attached|attached|enclosed|"
+                r"packing\s+slip\s+attached|bol\s+attached)\b",
+                re.IGNORECASE,
+            )
+            if _attachment_phrases.search(body) and not attachments:
+                try:
+                    reply_to_thread(
+                        thread_id=thread_id,
+                        to=from_addr,
+                        subject=subject,
+                        body_text=build_missing_attachment_reply(),
+                        message_id=original_message_id,
+                    )
+                    logger.info("[%s] Sasha sent missing-attachment reply for %s", msg_id, load_id)
+                except Exception as reply_err:
+                    logger.error("[%s] Failed to send missing-attachment reply: %s", msg_id, reply_err)
+                add_label(msg_id, "OPS/BLOCKED")
+
             # ── Sasha auto-replies ──
             if missing_req:
 
                 # Sasha auto-reply: request missing info
-                reply_body = build_missing_fields_reply(missing_req, missing_pref, load_id)
+                reply_body = build_missing_fields_reply(missing_req, missing_pref)
                 try:
                     reply_to_thread(
                         thread_id=thread_id,
                         to=from_addr,
                         subject=subject,
                         body_text=reply_body,
+                        message_id=original_message_id,
                     )
                     logger.info("[%s] Sasha sent missing-fields reply for %s", msg_id, load_id)
                 except Exception as reply_err:
@@ -240,7 +264,7 @@ def run() -> list[str]:
             elif needs_verification:
                 # Load is complete but equipment needs verification – ask for packing slip
                 reply_body = build_verification_reply(
-                    load_id, equip_rec["verification_reasons"],
+                    equip_rec["verification_reasons"],
                     equip_rec.get("recommended", ""),
                 )
                 try:
@@ -249,6 +273,7 @@ def run() -> list[str]:
                         to=from_addr,
                         subject=subject,
                         body_text=reply_body,
+                        message_id=original_message_id,
                     )
                     logger.info("[%s] Sasha sent verification request for %s", msg_id, load_id)
                 except Exception as reply_err:
@@ -257,12 +282,13 @@ def run() -> list[str]:
             else:
                 # Load is complete – send confirmation
                 try:
-                    reply_body = build_confirmation_reply(load_id, fields)
+                    reply_body = build_confirmation_reply(fields)
                     reply_to_thread(
                         thread_id=thread_id,
                         to=from_addr,
                         subject=subject,
                         body_text=reply_body,
+                        message_id=original_message_id,
                     )
                     logger.info("[%s] Sasha sent confirmation for %s", msg_id, load_id)
                 except Exception as reply_err:

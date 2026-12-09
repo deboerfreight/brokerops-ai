@@ -108,9 +108,44 @@ def run() -> list[str]:
             logger.debug("Skipping bounce/auto-reply %s: '%s'", msg_id, subject)
             continue
 
+        # Detect carrier outreach replies vs new load emails
+        if _is_carrier_outreach_reply(subject_lower, from_addr):
+            logger.info("Auto-labeling carrier reply %s from %s: '%s'", msg_id, from_addr, subject)
+            add_label(msg_id, "OPS/CARRIER_REPLY")
+            labeled.append(msg_id)
+            continue
+
         logger.info("Auto-labeling message %s from %s: '%s'", msg_id, from_addr, subject)
         add_label(msg_id, "OPS/NEW_LOAD")
         labeled.append(msg_id)
 
     logger.info("Inbox scanner labeled %d new message(s)", len(labeled))
     return labeled
+
+
+def _is_carrier_outreach_reply(subject_lower: str, from_addr: str) -> bool:
+    """Check if an email is a reply to our carrier outreach sequence."""
+    # Subject-based detection
+    outreach_indicators = [
+        "freight opportunities",
+        "deboer freight",
+        "de boer freight",
+    ]
+    if any(ind in subject_lower for ind in outreach_indicators):
+        return True
+
+    # Check if sender email matches a known carrier in Carrier_Master
+    try:
+        from app.sheets import get_all_carriers_v2
+        carriers = get_all_carriers_v2()
+        from_lower = from_addr.lower()
+        for c in carriers:
+            email = c.get("Contact_Email", "").lower()
+            if email and email in from_lower:
+                status = c.get("Outreach_Status", "")
+                if status in ("CONTACTED", "FOLLOW_UP_1", "FOLLOW_UP_2"):
+                    return True
+    except Exception:
+        pass  # Sheet may not exist yet
+
+    return False
